@@ -1,0 +1,432 @@
+<?php
+/**
+ * Plugin Name: Sistema POS para WooCommerce
+ * Description: Sistema de punto de venta integrado con WooCommerce - Ventas Presenciales
+ * Version: 1.0.0
+ * Author: ElectroDigital
+ * Requires at least: 5.0
+ * Requires PHP: 7.4
+ */
+
+if (!defined('ABSPATH')) exit;
+
+// Verificar que WooCommerce esté activo
+add_action('admin_init', 'pos_check_woocommerce');
+function pos_check_woocommerce() {
+    if (!class_exists('WooCommerce')) {
+        deactivate_plugins(plugin_basename(__FILE__));
+        wp_die('Este plugin requiere WooCommerce. Por favor instala y activa WooCommerce primero.');
+    }
+}
+
+// Registrar el menú en WordPress Admin
+add_action('admin_menu', 'pos_system_menu');
+function pos_system_menu() {
+    add_menu_page(
+        'Sistema POS',
+        'POS Sistema',
+        'read',
+        'pos-system',
+        'pos_system_page',
+        'dashicons-cart',
+        25
+    );
+    
+    add_submenu_page(
+        'pos-system',
+        'Dashboard de Ventas',
+        'Dashboard',
+        'read',
+        'pos-dashboard',
+        'pos_dashboard_page'
+    );
+}
+
+// Página principal del POS
+function pos_system_page() {
+    ?>
+    <!DOCTYPE html>
+    <html lang="es">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <title>Sistema POS - <?php bloginfo('name'); ?></title>
+        <script src="https://cdn.tailwindcss.com"></script>
+        <link rel="stylesheet" href="<?php echo plugin_dir_url(__FILE__); ?>dist/assets/index.css">
+        <style>
+            body { margin: 0; padding: 0; }
+            #wpcontent { padding-left: 0 !important; }
+            #wpbody-content { padding-bottom: 0 !important; }
+        </style>
+    </head>
+    <body>
+        <div id="root"></div>
+        <script>
+            window.WORDPRESS_CONFIG = {
+                apiUrl: '<?php echo esc_url(rest_url('pos/v1')); ?>',
+                nonce: '<?php echo wp_create_nonce('wp_rest'); ?>',
+                userId: <?php echo get_current_user_id(); ?>,
+                siteUrl: '<?php echo esc_url(home_url()); ?>'
+            };
+        </script>
+        <?php
+        // Buscar el archivo JS compilado
+        $dist_dir = plugin_dir_path(__FILE__) . 'dist/assets/';
+        $dist_url = plugin_dir_url(__FILE__) . 'dist/assets/';
+        $files = glob($dist_dir . 'index-*.js');
+        if (!empty($files)) {
+            $js_file = basename($files[0]);
+            echo '<script type="module" src="' . $dist_url . $js_file . '"></script>';
+        }
+        ?>
+    </body>
+    </html>
+    <?php
+}
+
+// Dashboard de ventas
+function pos_dashboard_page() {
+    $today = date('Y-m-d');
+    
+    $args = array(
+        'limit' => -1,
+        'status' => 'completed',
+        'date_created' => '>=' . $today,
+        'meta_key' => '_pos_sale',
+        'meta_value' => '1'
+    );
+    
+    $orders = wc_get_orders($args);
+    
+    $sales_by_seller = array();
+    $total_sales = 0;
+    $total_products = 0;
+    
+    foreach ($orders as $order) {
+        $seller_id = $order->get_meta('_pos_seller_id');
+        $seller_name = $order->get_meta('_pos_seller_name');
+        $order_total = $order->get_total();
+        $item_count = $order->get_item_count();
+        
+        if (!isset($sales_by_seller[$seller_id])) {
+            $sales_by_seller[$seller_id] = array(
+                'name' => $seller_name,
+                'total' => 0,
+                'orders' => 0,
+                'products' => 0
+            );
+        }
+        
+        $sales_by_seller[$seller_id]['total'] += $order_total;
+        $sales_by_seller[$seller_id]['orders']++;
+        $sales_by_seller[$seller_id]['products'] += $item_count;
+        
+        $total_sales += $order_total;
+        $total_products += $item_count;
+    }
+    ?>
+    <div class="wrap">
+        <h1>📊 Dashboard de Ventas POS - <?php echo date('d/m/Y'); ?></h1>
+        
+        <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin: 20px 0;">
+            <div style="background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                <h3 style="margin: 0; color: #666;">Total Ventas Hoy</h3>
+                <p style="font-size: 32px; font-weight: bold; margin: 10px 0; color: #10b981;">
+                    <?php echo wc_price($total_sales); ?>
+                </p>
+            </div>
+            
+            <div style="background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                <h3 style="margin: 0; color: #666;">Órdenes Procesadas</h3>
+                <p style="font-size: 32px; font-weight: bold; margin: 10px 0; color: #3b82f6;">
+                    <?php echo count($orders); ?>
+                </p>
+            </div>
+            
+            <div style="background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+                <h3 style="margin: 0; color: #666;">Productos Vendidos</h3>
+                <p style="font-size: 32px; font-weight: bold; margin: 10px 0; color: #f59e0b;">
+                    <?php echo $total_products; ?>
+                </p>
+            </div>
+        </div>
+        
+        <div style="background: #fff; padding: 20px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.1);">
+            <h2>Ventas por Vendedor</h2>
+            <table class="wp-list-table widefat fixed striped">
+                <thead>
+                    <tr>
+                        <th>Vendedor</th>
+                        <th>Ventas Totales</th>
+                        <th>Órdenes</th>
+                        <th>Productos Vendidos</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php if (empty($sales_by_seller)): ?>
+                        <tr>
+                            <td colspan="4" style="text-align: center; padding: 40px;">
+                                No hay ventas registradas hoy
+                            </td>
+                        </tr>
+                    <?php else: ?>
+                        <?php foreach ($sales_by_seller as $seller): ?>
+                            <tr>
+                                <td><strong><?php echo esc_html($seller['name']); ?></strong></td>
+                                <td><?php echo wc_price($seller['total']); ?></td>
+                                <td><?php echo $seller['orders']; ?></td>
+                                <td><?php echo $seller['products']; ?></td>
+                            </tr>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <?php
+}
+
+// Registrar rutas de la API REST
+add_action('rest_api_init', 'pos_register_api_routes');
+function pos_register_api_routes() {
+    
+    register_rest_route('pos/v1', '/config', array(
+        'methods' => 'GET',
+        'callback' => 'pos_get_config',
+        'permission_callback' => function() {
+            return is_user_logged_in();
+        }
+    ));
+    
+    register_rest_route('pos/v1', '/products', array(
+        'methods' => 'GET',
+        'callback' => 'pos_get_products',
+        'permission_callback' => function() {
+            return is_user_logged_in();
+        }
+    ));
+    
+    register_rest_route('pos/v1', '/user', array(
+        'methods' => 'GET',
+        'callback' => 'pos_get_current_user',
+        'permission_callback' => function() {
+            return is_user_logged_in();
+        }
+    ));
+    
+    register_rest_route('pos/v1', '/sale', array(
+        'methods' => 'POST',
+        'callback' => 'pos_process_sale',
+        'permission_callback' => function() {
+            return is_user_logged_in();
+        }
+    ));
+}
+
+// API: Obtener configuración
+function pos_get_config() {
+    $custom_logo_id = get_theme_mod('custom_logo');
+    $logo_url = wp_get_attachment_image_url($custom_logo_id, 'full');
+    
+    $primary_color = get_theme_mod('primary_color');
+    if (!$primary_color) $primary_color = get_theme_mod('header_textcolor');
+    if (!$primary_color || $primary_color === 'blank') $primary_color = '#6366f1';
+    
+    if (strpos($primary_color, '#') !== 0) {
+        $primary_color = '#' . $primary_color;
+    }
+    
+    return array(
+        'colors' => array(
+            'primary' => $primary_color,
+            'primaryDark' => pos_adjust_brightness($primary_color, -20),
+            'primaryLight' => pos_adjust_brightness($primary_color, 80),
+        ),
+        'business' => array(
+            'name' => get_bloginfo('name'),
+            'logo' => $logo_url ?: '',
+            'rut' => get_option('woocommerce_store_vat', ''),
+            'address' => trim(get_option('woocommerce_store_address') . ', ' . get_option('woocommerce_store_city')),
+            'phone' => get_option('woocommerce_store_phone', ''),
+        )
+    );
+}
+
+// API: Obtener productos
+function pos_get_products() {
+    $args = array(
+        'post_type' => 'product',
+        'posts_per_page' => -1,
+        'post_status' => 'publish',
+    );
+    
+    $products_query = new WP_Query($args);
+    $products = array();
+    
+    if ($products_query->have_posts()) {
+        while ($products_query->have_posts()) {
+            $products_query->the_post();
+            $product_id = get_the_ID();
+            $product = wc_get_product($product_id);
+            
+            $image_id = $product->get_image_id();
+            $image_url = wp_get_attachment_image_url($image_id, 'thumbnail');
+            
+            $terms = get_the_terms($product_id, 'product_cat');
+            $category = !empty($terms) ? $terms[0]->name : 'Sin categoría';
+            
+            $sku = $product->get_sku();
+            
+            $condition = 'nuevo';
+            if ($sku) {
+                if (substr($sku, -2) === '-U') {
+                    $condition = 'usado';
+                } else if (substr($sku, -2) === '-N') {
+                    $condition = 'nuevo';
+                }
+            }
+            
+            $products[] = array(
+                'id' => $product_id,
+                'name' => $product->get_name(),
+                'price' => (float) $product->get_price(),
+                'stock' => $product->get_stock_quantity() ?: 0,
+                'barcode' => $sku ?: strval($product_id),
+                'image' => $image_url ?: wc_placeholder_img_src(),
+                'condition' => $condition,
+                'category' => $category,
+            );
+        }
+    }
+    
+    wp_reset_postdata();
+    
+    return $products;
+}
+
+// API: Obtener usuario actual
+function pos_get_current_user() {
+    $current_user = wp_get_current_user();
+    
+    $today = date('Y-m-d');
+    $args = array(
+        'limit' => -1,
+        'status' => 'completed',
+        'date_created' => '>=' . $today,
+        'meta_key' => '_pos_seller_id',
+        'meta_value' => $current_user->ID
+    );
+    
+    $orders = wc_get_orders($args);
+    $sales_today = 0;
+    
+    foreach ($orders as $order) {
+        $sales_today += $order->get_total();
+    }
+    
+    return array(
+        'id' => $current_user->ID,
+        'name' => $current_user->display_name,
+        'email' => $current_user->user_email,
+        'role' => 'Vendedor',
+        'sales_today' => $sales_today,
+    );
+}
+
+// API: Procesar venta
+function pos_process_sale($request) {
+    $data = $request->get_json_params();
+    $current_user = wp_get_current_user();
+    
+    try {
+        $order = wc_create_order();
+        
+        foreach ($data['items'] as $item) {
+            $product = wc_get_product($item['id']);
+            
+            if (!$product) {
+                throw new Exception('Producto no encontrado: ' . $item['id']);
+            }
+            
+            if ($product->get_stock_quantity() < $item['quantity']) {
+                throw new Exception('Stock insuficiente para: ' . $product->get_name());
+            }
+            
+            $order->add_product($product, $item['quantity']);
+            
+            $new_stock = $product->get_stock_quantity() - $item['quantity'];
+            $product->set_stock_quantity($new_stock);
+            $product->save();
+        }
+        
+        $payment_method = $data['paymentMethod'];
+        $order->set_payment_method_title(ucfirst($payment_method));
+        
+        $order->add_meta_data('_pos_sale', '1');
+        $order->add_meta_data('_pos_seller_id', $current_user->ID);
+        $order->add_meta_data('_pos_seller_name', $current_user->display_name);
+        $order->add_meta_data('_payment_method_pos', $payment_method);
+        
+        $order->add_order_note('Venta presencial realizada por ' . $current_user->display_name);
+        
+        $order->calculate_totals();
+        $order->set_status('completed', 'Venta POS completada');
+        $order->save();
+        
+        return array(
+            'success' => true,
+            'order_id' => $order->get_id(),
+            'message' => 'Venta procesada correctamente',
+            'order_number' => $order->get_order_number()
+        );
+        
+    } catch (Exception $e) {
+        return new WP_Error('sale_error', $e->getMessage(), array('status' => 500));
+    }
+}
+
+function pos_adjust_brightness($hex, $steps) {
+    $hex = str_replace('#', '', $hex);
+    
+    $r = hexdec(substr($hex, 0, 2));
+    $g = hexdec(substr($hex, 2, 2));
+    $b = hexdec(substr($hex, 4, 2));
+    
+    $r = max(0, min(255, $r + $steps));
+    $g = max(0, min(255, $g + $steps));
+    $b = max(0, min(255, $b + $steps));
+    
+    return sprintf("#%02x%02x%02x", $r, $g, $b);
+}
+
+// Columna en lista de órdenes
+add_filter('manage_edit-shop_order_columns', 'pos_add_order_column');
+function pos_add_order_column($columns) {
+    $new_columns = array();
+    
+    foreach ($columns as $key => $column) {
+        $new_columns[$key] = $column;
+        
+        if ($key === 'order_status') {
+            $new_columns['pos_sale'] = 'Tipo Venta';
+        }
+    }
+    
+    return $new_columns;
+}
+
+add_action('manage_shop_order_posts_custom_column', 'pos_show_order_column');
+function pos_show_order_column($column) {
+    global $post;
+    
+    if ($column === 'pos_sale') {
+        $order = wc_get_order($post->ID);
+        $is_pos = $order->get_meta('_pos_sale');
+        
+        if ($is_pos) {
+            echo '<span style="background: #10b981; color: white; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: bold;">🏪 PRESENCIAL</span>';
+        } else {
+            echo '<span style="background: #3b82f6; color: white; padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: bold;">🌐 ONLINE</span>';
+        }
+    }
+}
